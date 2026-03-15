@@ -144,24 +144,21 @@ run_cmd mkdir -p "$ACO_HOME/runs"
 # ============================================================================
 # Step 4: Copy core files
 # ============================================================================
-log_step "Copying core files..."
+log_step "Linking core files (git pull = instant update)..."
 
-for d in scripts specs shared templates; do
-  echo -e "  ${d}/"
-  run_cmd cp -R "$SCRIPT_DIR/$d" "$ACO_HOME/"
+for d in scripts specs shared templates examples references; do
+  if [[ -d "$SCRIPT_DIR/$d" ]]; then
+    echo -e "  ${d}/ → symlink"
+    if ! $DRY_RUN; then
+      rm -rf "$ACO_HOME/$d"
+      ln -sf "$SCRIPT_DIR/$d" "$ACO_HOME/$d"
+    else
+      echo -e "  ${BLUE}[dry-run]${NC} ln -sf $SCRIPT_DIR/$d $ACO_HOME/$d"
+    fi
+  fi
 done
 
-# Copy examples if present
-if [[ -d "$SCRIPT_DIR/examples" ]]; then
-  echo -e "  examples/"
-  run_cmd cp -R "$SCRIPT_DIR/examples" "$ACO_HOME/"
-fi
-
-# Copy references if present
-if [[ -d "$SCRIPT_DIR/references" ]]; then
-  echo -e "  references/"
-  run_cmd cp -R "$SCRIPT_DIR/references" "$ACO_HOME/"
-fi
+echo -e "  ${GREEN}✓ git pull하면 자동으로 최신 반영됩니다${NC}"
 
 echo ""
 
