@@ -21,7 +21,7 @@ description: AI 코딩 도구 통합 + 멀티 에이전트 오케스트레이션
 ### 1. 단일 에이전트 실행 (`run-agent.sh`)
 
 ```bash
-run-agent.sh gemini -- "파이썬으로 구구단 코드 짜줘"
+run-agent.sh gemini -- "파이썬으로 구구단 코드 만들어줘"
 run-agent.sh claude -f prompt.md -o result.md
 cat error.log | run-agent.sh codex -- "이 에러를 해결해줘"
 ```

@@ -39,7 +39,7 @@ aco version       # ACO 버전 확인
 
 ```bash
 # 단일 도구 실행
-run-agent.sh gemini -- "파이썬으로 구구단 코드 짜줘"
+run-agent.sh gemini -- "파이썬으로 구구단 코드 만들어줘"
 
 # 여러 도구 동시 질문
 fan-out.sh --tools "gemini,codex,claude" --merge claude -- "코드 리뷰해줘"
@@ -58,12 +58,17 @@ aco run examples/simple-chain/              # 실행
 5가지 AI 코딩 도구를 동일한 인터페이스로 비대화형 실행합니다.
 
 ```bash
-run-agent.sh gemini -- "파이썬으로 구구단 코드 짜줘"
+run-agent.sh gemini -- "파이썬으로 구구단 코드 만들어줘"
 run-agent.sh claude -f prompt.md -o result.md
 cat error.log | run-agent.sh codex -- "이 에러를 해결해줘"
 ```
 
 지원 도구: `gemini` · `codex` · `claude` · `opencode` · `cursor`
+
+**결과 확인:**
+- **콘솔 출력**: 결과가 터미널에 바로 출력됩니다
+- **파일 저장**: `-o result.md` 옵션으로 파일에 저장
+- **세션 기록**: `.agent-sessions/` 폴더에 자동 보관 (query.md, response.md)
 
 ### 2. 팬아웃/팬인 (`fan-out.sh`)
 
