@@ -14,14 +14,6 @@ set -euo pipefail
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; CYAN='\033[0;36m'; NC='\033[0m'
 
-# ── macOS 호환: timeout 명령 대체 ──
-if ! command -v timeout &>/dev/null; then
-  timeout() {
-    local duration="$1"; shift
-    perl -e "alarm $duration; exec @ARGV" -- "$@"
-  }
-fi
-
 # ── 기본 설정 ──
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="${AGENT_WORK_DIR:-$(pwd)}"
@@ -144,9 +136,9 @@ run_gemini() {
 
   log info "Gemini CLI 실행: ${cmd_args[*]}"
   if [[ -n "${STDIN_DATA:-}" ]]; then
-    echo "$STDIN_DATA" | timeout "$TIMEOUT" "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
+    echo "$STDIN_DATA" | "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
   else
-    timeout "$TIMEOUT" "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
+    "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
   fi
 }
 
@@ -161,7 +153,7 @@ run_codex() {
   [[ -n "${OPT_OUTPUT:-}" ]] && cmd_args+=("-o" "$OPT_OUTPUT")
 
   log info "Codex CLI 실행: ${cmd_args[*]}"
-  timeout "$TIMEOUT" "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
+  "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
 }
 
 # ── 함수: Claude Code 실행 ──
@@ -179,9 +171,9 @@ run_claude() {
 
   log info "Claude Code 실행: ${cmd_args[*]}"
   if [[ -n "${STDIN_DATA:-}" ]]; then
-    echo "$STDIN_DATA" | timeout "$TIMEOUT" "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
+    echo "$STDIN_DATA" | "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
   else
-    timeout "$TIMEOUT" "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
+    "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
   fi
 }
 
@@ -197,7 +189,7 @@ run_opencode() {
   [[ -n "${OPT_SESSION_ID:-}" ]] && cmd_args+=("-s" "$OPT_SESSION_ID")
 
   log info "OpenCode 실행: ${cmd_args[*]}"
-  timeout "$TIMEOUT" "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
+  "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
 }
 
 # ── 함수: Cursor CLI 실행 ──
@@ -210,7 +202,7 @@ run_cursor() {
   [[ "${OPT_JSON:-false}" == "true" ]] && cmd_args+=("--output-format" "json")
 
   log info "Cursor CLI 실행: ${cmd_args[*]}"
-  timeout "$TIMEOUT" "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
+  "${cmd_args[@]}" 2>"${SESSION_PATH}/stderr.log"
 }
 
 # ── 함수: tmux 세션에서 실행 ──
