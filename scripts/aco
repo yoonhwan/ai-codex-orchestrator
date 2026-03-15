@@ -1,0 +1,861 @@
+#!/bin/bash
+# aco — AI Codex Orchestrator CLI wrapper
+# 사용법: aco <subcommand> [args]
+set -e
+
+ACO_HOME="${ACO_HOME:-$HOME/.aco}"
+SCRIPTS="${ACO_HOME}/scripts"
+
+# ── 색상 ──
+BOLD="\033[1m"; CYAN="\033[36m"; GREEN="\033[32m"
+YELLOW="\033[33m"; RED="\033[31m"; RESET="\033[0m"
+
+die() { echo -e "${RED}❌ $*${RESET}" >&2; exit 1; }
+info() { echo -e "${CYAN}$*${RESET}"; }
+
+# ══════════════════════════════════════════
+# aco run <dir> [--dry-run]
+# ══════════════════════════════════════════
+cmd_run() {
+  local DIR="" DRY_RUN=false
+  for arg in "$@"; do
+    case "$arg" in
+      --dry-run) DRY_RUN=true ;;
+      *) [ -z "$DIR" ] && DIR="$arg" ;;
+    esac
+  done
+
+  [ -z "$DIR" ] && die "사용법: aco run <bead-plan-dir> [--dry-run]"
+  DIR="${DIR%/}"
+  local PLAN="${DIR}/bead-plan.json"
+  [ -f "$PLAN" ] || die "bead-plan.json 없음: $PLAN"
+
+  # ── 설치 확인 ──
+  [ -d "$ACO_HOME" ] || die "ACO 미설치: $ACO_HOME"
+  [ -f "${SCRIPTS}/session-init.sh" ] || die "스크립트 없음: ${SCRIPTS}/session-init.sh"
+
+  # ── bead-plan 파싱 + 검증 (임시 파일 기반) ──
+  local _TMP_ENV
+  _TMP_ENV=$(mktemp /tmp/aco_env.XXXXXX)
+
+  python3 << PYEOF
+import json, sys
+
+with open("${PLAN}") as f:
+    plan = json.load(f)
+
+required = ["title", "spec", "phases"]
+for r in required:
+    if r not in plan:
+        sys.stderr.write(f"ERROR:missing:{r}\n")
+        sys.exit(1)
+
+phases = plan["phases"]
+if not phases:
+    sys.stderr.write("ERROR:missing:phases\n")
+    sys.exit(1)
+if "entry_crew" not in phases[0] and "tracks" not in phases[0]:
+    sys.stderr.write("ERROR:missing:phases[0].entry_crew or tracks\n")
+    sys.exit(1)
+
+crews = set()
+for ph in phases:
+    if ph.get("entry_crew"):
+        crews.add(ph["entry_crew"])
+    for key in ("on_complete","on_changes_requested","on_approve","on_escalate"):
+        val = ph.get("routing",{}).get(key)
+        if val and val not in ("team_lead", None):
+            crews.add(val)
+    for trk in ph.get("tracks", []):
+        if trk.get("entry_crew"):
+            crews.add(trk["entry_crew"])
+        for key in ("on_complete","on_changes_requested","on_approve","on_escalate"):
+            val = trk.get("routing",{}).get(key)
+            if val and val not in ("team_lead", None):
+                crews.add(val)
+
+# entry_crew: parallel phase는 첫 track의 entry_crew 사용
+entry0 = phases[0].get("entry_crew") or (phases[0].get("tracks",[{}])[0].get("entry_crew","?"))
+
+tech = " ".join(plan.get("tech_stack",[]))
+crew_list = " ".join(sorted(crews))
+spec_short = plan['spec'][:120].replace("\n"," ")
+
+with open("${_TMP_ENV}", "w") as out:
+    out.write(plan['title'] + "\n")        # line 1: TITLE
+    out.write(spec_short + "\n")           # line 2: SPEC
+    out.write(entry0 + "\n")              # line 3: ENTRY
+    out.write(str(len(phases)) + "\n")     # line 4: PHASE_COUNT
+    out.write(crew_list + "\n")            # line 5: CREWS
+    out.write(tech + "\n")                 # line 6: TECH
+    out.write(plan.get("output_dir","") + "\n")  # line 7: OUT_DIR
+    out.write(str(phases[0].get("max_rounds",3)) + "\n")  # line 8: MAX_ROUNDS
+PYEOF
+
+  TITLE=$(sed -n '1p' "${_TMP_ENV}")
+  SPEC=$(sed -n '2p' "${_TMP_ENV}")
+  ENTRY=$(sed -n '3p' "${_TMP_ENV}")
+  PHASE_COUNT=$(sed -n '4p' "${_TMP_ENV}")
+  CREWS=$(sed -n '5p' "${_TMP_ENV}")
+  TECH=$(sed -n '6p' "${_TMP_ENV}")
+  OUT_DIR=$(sed -n '7p' "${_TMP_ENV}")
+  MAX_ROUNDS=$(sed -n '8p' "${_TMP_ENV}")
+  rm -f "${_TMP_ENV}"
+
+  # ── output_dir 기본값: {cwd}/works-agent/{task-name}/output/ ──
+  if [ -z "$OUT_DIR" ]; then
+    OUT_DIR="$(pwd)/works-agent/$(basename "$DIR")/output"
+  fi
+
+  # ── Bead ID 생성 ──
+  local DIRNAME
+  DIRNAME=$(basename "$DIR")
+  local BEAD_ID="aco-${DIRNAME}-$(date +%s)"
+  local SESSION_NAME="aco-${BEAD_ID: -6}"
+  local SESSION_DIR="${ACO_HOME}/runs/${BEAD_ID}"
+
+  # ── dry-run ──
+  if [ "$DRY_RUN" = true ]; then
+    echo ""
+    echo -e "${BOLD}=== DRY-RUN: bead-plan 요약 ===${RESET}"
+    echo -e "  Bead ID    : ${YELLOW}${BEAD_ID}${RESET}"
+    echo -e "  Title      : ${BOLD}${TITLE}${RESET}"
+    echo -e "  Entry Crew : ${GREEN}${ENTRY}${RESET}"
+    echo -e "  Phases     : ${PHASE_COUNT}"
+    echo -e "  Crews      : ${CREWS}"
+    echo -e "  Tech       : ${TECH:-N/A}"
+    echo -e "  Spec       : ${SPEC}..."
+    echo ""
+    echo "  --dry-run: 실제 실행 없음. 종료."
+    return 0
+  fi
+
+  # ── 세션 초기화 ──
+  info "세션 초기화: ${BEAD_ID}"
+  bash "${SCRIPTS}/session-init.sh" "${BEAD_ID}" "${TITLE}"
+
+  # ── bead-plan.json 복사 + bead_id 주입 ──
+  python3 << PYEOF
+import json
+
+with open("${PLAN}") as f:
+    plan = json.load(f)
+
+plan["bead_id"] = "${BEAD_ID}"
+
+with open("${SESSION_DIR}/bead-plan.json", "w") as f:
+    json.dump(plan, f, indent=2, ensure_ascii=False)
+print("bead-plan.json 복사 + bead_id 주입 완료")
+
+# 존재성 + JSON 파싱 + 필수 필드 검증
+import sys
+try:
+    with open("${SESSION_DIR}/bead-plan.json") as vf:
+        vplan = json.load(vf)
+    assert "title" in vplan, "title 필드 없음"
+    assert "phases" in vplan and isinstance(vplan["phases"], list) and len(vplan["phases"]) > 0, "phases 필드 없음 또는 빈 배열"
+    print("bead-plan.json 검증 통과")
+except Exception as e:
+    print(f"ERROR: bead-plan.json 검증 실패 — {e}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+  [ -f "${SESSION_DIR}/bead-plan.json" ] || die "bead-plan.json 복사 실패"
+
+  # ── phase-state.json 생성 ──
+  python3 << PYEOF
+import json
+
+with open("${SESSION_DIR}/bead-plan.json") as f:
+    plan = json.load(f)
+
+phases_state = {}
+for ph in plan["phases"]:
+    idx = ph["phase_index"]
+    phases_state[str(idx)] = {
+        "phase": ph.get("phase",""),
+        "entry_crew": ph.get("entry_crew",""),
+        "status": "PENDING" if idx > 0 else "IN_PROGRESS",
+        "round": 0,
+        "max_rounds": ph.get("max_rounds", 3)
+    }
+
+state = {
+    "bead_id": "${BEAD_ID}",
+    "current_phase_index": 0,
+    "phases": phases_state
+}
+
+with open("${SESSION_DIR}/phase-state.json", "w") as f:
+    json.dump(state, f, indent=2, ensure_ascii=False)
+print("phase-state.json 생성 완료")
+PYEOF
+  [ -f "${SESSION_DIR}/phase-state.json" ] || die "phase-state.json 생성 실패"
+
+  # ── 초기 REQUEST 메시지 삽입 ──
+  python3 << PYEOF
+import json, uuid
+from datetime import datetime, timezone
+
+ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+msg_id = str(uuid.uuid4())
+
+with open("${SESSION_DIR}/bead-plan.json") as f:
+    plan = json.load(f)
+
+phase0 = plan["phases"][0]
+
+# parallel phase: 각 track에 별도 REQUEST
+if phase0.get("tracks"):
+    for trk in phase0["tracks"]:
+        tid = str(uuid.uuid4())
+        routing = trk.get("routing", {})
+        msg = {
+            "id": tid, "timestamp": ts, "bead_id": "${BEAD_ID}",
+            "type": "REQUEST", "from": "team_lead", "to": trk["entry_crew"],
+            "reply_to": None, "phase_index": 0, "phase": phase0.get("phase",""),
+            "step_index": 0, "round": 1, "max_rounds": trk.get("max_rounds", 3),
+            "status": "PENDING",
+            "payload": {
+                "task": plan.get("title","") + f" [{trk.get('track','')}]",
+                "context": {"spec": plan.get("spec",""), "tech_stack": plan.get("tech_stack",[]), "output_dir": plan.get("output_dir","")},
+                "deliverables": [], "result": None
+            },
+            "routing": routing
+        }
+        with open("${SESSION_DIR}/messages.jsonl", "a") as f:
+            f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        print(f"초기 REQUEST 메시지 삽입: team_lead → {trk['entry_crew']} [{trk.get('track','')}]")
+else:
+    routing = phase0.get("routing", {})
+    msg = {
+        "id": msg_id, "timestamp": ts, "bead_id": "${BEAD_ID}",
+        "type": "REQUEST", "from": "team_lead", "to": phase0["entry_crew"],
+        "reply_to": None, "phase_index": 0, "phase": phase0.get("phase",""),
+        "step_index": 0, "round": 1, "max_rounds": phase0.get("max_rounds", 3),
+        "status": "PENDING",
+        "payload": {
+            "task": plan.get("title",""),
+            "context": {"spec": plan.get("spec",""), "tech_stack": plan.get("tech_stack",[]), "output_dir": plan.get("output_dir","")},
+            "deliverables": [], "result": None
+        },
+        "routing": routing
+    }
+    with open("${SESSION_DIR}/messages.jsonl", "a") as f:
+        f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+    print(f"초기 REQUEST 메시지 삽입: team_lead → {phase0['entry_crew']}")
+PYEOF
+
+  # ── 요약 먼저 출력 (dashboard.sh가 장시간 블로킹하므로) ──
+  echo ""
+  echo -e "${BOLD}╔══════════════════════════════════════════════════╗${RESET}"
+  echo -e "${BOLD}║        AI Codex Orchestrator 세션 시작            ║${RESET}"
+  echo -e "${BOLD}╠══════════════════════════════════════════════════╣${RESET}"
+  printf  "║  %-18s %-28s  ║\n" "Bead ID:"   "${BEAD_ID}"
+  printf  "║  %-18s %-28s  ║\n" "Title:"     "${TITLE:0:28}"
+  printf  "║  %-18s %-28s  ║\n" "Session:"   "${SESSION_NAME}"
+  printf  "║  %-18s %-28s  ║\n" "Phases:"    "${PHASE_COUNT}"
+  printf  "║  %-18s %-28s  ║\n" "Crews:"     "${CREWS:0:28}"
+  echo -e "${BOLD}╠══════════════════════════════════════════════════╣${RESET}"
+  echo -e "║  ${CYAN}tmux -CC attach -t ${SESSION_NAME}${RESET}"
+  echo -e "║"
+  echo -e "║  aco status ${BEAD_ID}"
+  echo -e "║  aco logs   ${BEAD_ID} [--tail 20]"
+  echo -e "║  aco stop   ${BEAD_ID}"
+  echo -e "${BOLD}╚══════════════════════════════════════════════════╝${RESET}"
+  echo ""
+
+  # ── 대시보드 기동 (백그라운드 — 크루 스폰에 수분 소요) ──
+  info "대시보드 + 크루 기동 중... (백그라운드)"
+  bash "${SCRIPTS}/dashboard.sh" "${BEAD_ID}" &
+  DASHBOARD_PID=$!
+  disown "${DASHBOARD_PID}" 2>/dev/null
+  echo "  dashboard PID: ${DASHBOARD_PID}"
+  echo "  완료 시 자동 종료됩니다."
+}
+
+# ══════════════════════════════════════════
+# aco status <bead-id>
+# ══════════════════════════════════════════
+cmd_status() {
+  local BEAD_ID="$1"
+  [ -z "$BEAD_ID" ] && die "사용법: aco status <bead-id>"
+
+  local SESSION_DIR="${ACO_HOME}/runs/${BEAD_ID}"
+  [ -d "$SESSION_DIR" ] || die "세션 없음: $SESSION_DIR"
+
+  python3 << PYEOF
+import json, os
+
+session_dir = "${SESSION_DIR}"
+bead_id = "${BEAD_ID}"
+
+# bead-plan.json — Phase 메타 로드 (phase명, entry_crew, max_rounds)
+plan_path = f"{session_dir}/bead-plan.json"
+plan_phases = []
+if os.path.exists(plan_path):
+    try:
+        with open(plan_path) as f:
+            plan = json.load(f)
+        plan_phases = plan.get("phases", [])
+    except Exception:
+        pass
+
+# messages.jsonl 줄별 파싱 (실패 줄은 개별 skip)
+msgs_path = f"{session_dir}/messages.jsonl"
+messages = []
+total = 0
+if os.path.exists(msgs_path):
+    with open(msgs_path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                messages.append(json.loads(line))
+                total += 1
+            except json.JSONDecodeError:
+                pass  # 손상된 줄 skip
+
+# msg_index 빌드: {msg.id → msg} (ref_id 역추적용)
+msg_index = {m["id"]: m for m in messages if m.get("id")}
+
+# FORWARD+APPROVED 스캔 → max_completed_phase = max(routing.next_phase_index)
+max_completed_phase = -1
+for m in messages:
+    if m.get("type") == "FORWARD" and m.get("status") == "APPROVED":
+        npi = m.get("routing", {}).get("next_phase_index")
+        if npi is not None:
+            max_completed_phase = max(max_completed_phase, npi)
+
+# phase_statuses 빌드: {phase_index → status}
+phase_statuses = {}
+
+# STATUS_UPDATE(IN_PROGRESS) 스캔 — ref_id 역추적 + 유효성 검증
+for m in messages:
+    if m.get("type") != "STATUS_UPDATE" or m.get("status") != "IN_PROGRESS":
+        continue
+    ref_id = m.get("ref_id") or m.get("reply_to")
+    if not ref_id:
+        continue
+    orig = msg_index.get(ref_id)
+    if orig is None:
+        continue  # 원본 없으면 skip
+    pi = orig.get("phase_index")
+    if pi is None or pi < 0:
+        continue
+    if pi <= max_completed_phase:
+        continue  # 완료된 phase 덮어쓰기 방지
+    phase_statuses[pi] = "IN_PROGRESS"
+
+# 최종 phase status 결정
+def get_phase_status(idx):
+    if idx < max_completed_phase:
+        return "COMPLETED"
+    if idx == max_completed_phase:
+        # FORWARD(APPROVED)가 있으면 COMPLETED
+        for m in messages:
+            if (m.get("type") == "FORWARD" and m.get("status") == "APPROVED"
+                    and m.get("routing", {}).get("next_phase_index") == idx + 1):
+                return "COMPLETED"
+    if idx in phase_statuses:
+        return phase_statuses[idx]
+    return "PENDING"
+
+# current_phase_index = 가장 높은 non-PENDING phase
+current_idx = 0
+for ph in plan_phases:
+    idx = ph.get("phase_index", 0)
+    if get_phase_status(idx) != "PENDING":
+        current_idx = idx
+
+# active_crew, round_num
+active_crew = "—"
+round_num = 0
+for m in reversed(messages):
+    if m.get("type") != "STATUS_UPDATE":
+        active_crew = m.get("from", "—")
+        break
+for m in messages:
+    round_num = max(round_num, m.get("round") or 0)
+
+# 출력
+print(f"\n{'='*54}")
+print(f"  Bead: {bead_id}")
+print(f"  Current Phase: {current_idx}  (messages.jsonl 기반)")
+print(f"{'='*54}")
+for ph in plan_phases:
+    idx = ph.get("phase_index", 0)
+    st = get_phase_status(idx)
+    marker = "▶" if idx == current_idx else " "
+    print(f"  {marker} Phase {idx}: {ph.get('phase','?'):15} [{st:12}]  crew={ph.get('entry_crew','?')}")
+
+print(f"{'='*54}")
+print(f"  Messages: {total}  |  Active: {active_crew}  |  Round: {round_num}")
+print(f"{'='*54}\n")
+PYEOF
+}
+
+# ══════════════════════════════════════════
+# aco logs <bead-id> [--tail N]
+# ══════════════════════════════════════════
+cmd_logs() {
+  local BEAD_ID="" TAIL=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --tail) TAIL="$2"; shift 2 ;;
+      *) [ -z "$BEAD_ID" ] && BEAD_ID="$1"; shift ;;
+    esac
+  done
+
+  [ -z "$BEAD_ID" ] && die "사용법: aco logs <bead-id> [--tail N]"
+  local MSGS="${ACO_HOME}/runs/${BEAD_ID}/messages.jsonl"
+  [ -f "$MSGS" ] || die "messages.jsonl 없음: $MSGS"
+
+  python3 << PYEOF
+import json
+
+msgs_path = "${MSGS}"
+tail_n = ${TAIL}
+
+# 멀티라인 JSON 병합 지원 (msg-relay.sh와 동일한 로직)
+raw_lines = []
+with open(msgs_path) as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            raw_lines.append(line)
+
+messages = []
+buffer = ""
+for line in raw_lines:
+    buffer += line
+    try:
+        messages.append(json.loads(buffer))
+        buffer = ""
+    except json.JSONDecodeError:
+        continue
+if buffer:
+    try:
+        messages.append(json.loads(buffer))
+    except json.JSONDecodeError:
+        # 파싱 불가한 잔여 라인은 raw로 보관
+        messages.append({"_raw": buffer, "_parse_failed": True})
+
+if tail_n > 0:
+    messages = messages[-tail_n:]
+
+print(f"\n{'─'*80}")
+for m in messages:
+    if m.get("_parse_failed"):
+        raw = m.get("_raw","")
+        print(f"  (parse error) {raw[:80]}")
+        continue
+    mid = m.get("id","?")[:8]
+    mtype = m.get("type","?")
+    frm = m.get("from","?")
+    to  = m.get("to") or "—"
+    status = m.get("status","")
+    phase = m.get("phase") or m.get("phase_index","—")
+    rnd = m.get("round","—")
+    # STATUS_UPDATE는 ref_id 표시 (phase/round 없을 수 있음)
+    if mtype == "STATUS_UPDATE":
+        ref = m.get("ref_id", m.get("reply_to", "?"))
+        ref_short = ref[:8] if ref and ref != "?" else "?"
+        print(f"  id={mid}.. [{mtype:<14}] {frm:<18}   ref={ref_short}..  [{status}]")
+    else:
+        print(f"  id={mid}.. [{mtype:<14}] {frm:<18} → {to:<18} [{status}] ph={phase} r={rnd}")
+print(f"{'─'*80}\n")
+PYEOF
+}
+
+# ══════════════════════════════════════════
+# aco stop <bead-id>
+# ══════════════════════════════════════════
+cmd_stop() {
+  local BEAD_ID="$1"
+  [ -z "$BEAD_ID" ] && die "사용법: aco stop <bead-id>"
+
+  local SESSION_NAME="aco-${BEAD_ID: -6}"
+  if tmux kill-session -t "${SESSION_NAME}" 2>/dev/null; then
+    echo -e "${GREEN}✅ tmux 세션 종료: ${SESSION_NAME}${RESET}"
+  else
+    echo "세션 없거나 이미 종료됨: ${SESSION_NAME}"
+  fi
+  echo ""
+  echo "세션 디렉토리 정리 (필요 시):"
+  echo "  rm -rf ${ACO_HOME}/runs/${BEAD_ID}"
+}
+
+# ══════════════════════════════════════════
+# aco init [project-path]
+# ══════════════════════════════════════════
+cmd_init() {
+  local PROJECT_PATH="${1:-.}"
+  PROJECT_PATH="$(cd "$PROJECT_PATH" 2>/dev/null && pwd)" || die "경로 없음: $1"
+
+  info "ACO 환경 초기화: ${PROJECT_PATH}"
+
+  # ── .aco/ 로컬 설정 ──
+  mkdir -p "${PROJECT_PATH}/.aco"
+  echo "{\"initialized_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" > "${PROJECT_PATH}/.aco/config.json"
+  echo "  ✅ .aco/ 생성"
+
+  # ── works-agent/ 작업 디렉토리 ──
+  mkdir -p "${PROJECT_PATH}/works-agent"
+  echo "  ✅ works-agent/ 생성"
+
+  # ── .claude/rules/aco/ 규칙 복사 + 경로 치환 ──
+  local SRC_RULES=""
+  # 1) 스크립트 위치에서 역추적
+  local SCRIPT_DIR
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  SRC_RULES="${SCRIPT_DIR}/../.claude/rules/aco"
+  if [ ! -d "$SRC_RULES" ]; then
+    # 사용자 레벨 fallback
+    SRC_RULES="${HOME}/.claude/rules/aco"
+  fi
+
+  if [ -d "$SRC_RULES" ]; then
+    mkdir -p "${PROJECT_PATH}/.claude/rules/aco"
+    for f in "$SRC_RULES"/*.md; do
+      [ -f "$f" ] || continue
+      local fname
+      fname=$(basename "$f")
+      cp "$f" "${PROJECT_PATH}/.claude/rules/aco/${fname}"
+    done
+    echo "  ✅ .claude/rules/aco/ 복사"
+  else
+    echo "  ⚠️  규칙 소스 없음 (수동 복사 필요)"
+  fi
+
+  # ── 크루 스킬 심링크 ──
+  if [ -d "${HOME}/.claude/skills" ]; then
+    mkdir -p "${PROJECT_PATH}/.claude/skills"
+    for skill_dir in "${HOME}/.claude/skills/aco-"*/; do
+      [ -d "$skill_dir" ] || continue
+      local skill_name
+      skill_name=$(basename "$skill_dir")
+      local target="${PROJECT_PATH}/.claude/skills/${skill_name}"
+      if [ ! -e "$target" ]; then
+        ln -s "$skill_dir" "$target"
+      fi
+    done
+    echo "  ✅ 크루 스킬 심링크 생성"
+  fi
+
+  # ── .gitignore 업데이트 ──
+  local GITIGNORE="${PROJECT_PATH}/.gitignore"
+  local ADDED=false
+  for pattern in ".aco/" "works-agent/*/output/"; do
+    if [ ! -f "$GITIGNORE" ] || ! grep -qF "$pattern" "$GITIGNORE"; then
+      echo "$pattern" >> "$GITIGNORE"
+      ADDED=true
+    fi
+  done
+  if [ "$ADDED" = true ]; then
+    echo "  ✅ .gitignore 업데이트"
+  fi
+
+  echo ""
+  echo -e "${GREEN}✅ 초기화 완료!${RESET}"
+  echo ""
+  echo "다음 단계:"
+  echo "  1. works-agent/my-task/bead-plan.json 작성"
+  echo "  2. aco run works-agent/my-task/"
+}
+
+# ══════════════════════════════════════════
+# aco cleanup [project-path]
+# ══════════════════════════════════════════
+cmd_cleanup() {
+  local PROJECT_PATH="${1:-.}"
+  PROJECT_PATH="$(cd "$PROJECT_PATH" 2>/dev/null && pwd)" || die "경로 없음: $1"
+
+  info "ACO 환경 제거: ${PROJECT_PATH}"
+
+  # ── .aco/ 삭제 ──
+  if [ -d "${PROJECT_PATH}/.aco" ]; then
+    rm -rf "${PROJECT_PATH}/.aco"
+    echo "  ✅ .aco/ 삭제"
+  fi
+
+  # ── .claude/rules/aco/ 삭제 ──
+  if [ -d "${PROJECT_PATH}/.claude/rules/aco" ]; then
+    rm -rf "${PROJECT_PATH}/.claude/rules/aco"
+    echo "  ✅ .claude/rules/aco/ 삭제"
+    # .claude/rules가 비었으면 삭제
+    rmdir "${PROJECT_PATH}/.claude/rules" 2>/dev/null || true
+    rmdir "${PROJECT_PATH}/.claude" 2>/dev/null || true
+  fi
+
+  # ── 크루 스킬 심링크 삭제 ──
+  if [ -d "${PROJECT_PATH}/.claude/skills" ]; then
+    for link in "${PROJECT_PATH}/.claude/skills/aco-"*; do
+      [ -L "$link" ] && rm "$link"
+    done
+    rmdir "${PROJECT_PATH}/.claude/skills" 2>/dev/null || true
+    echo "  ✅ 크루 스킬 심링크 삭제"
+  fi
+
+  # ── .gitignore 정리 ──
+  local GITIGNORE="${PROJECT_PATH}/.gitignore"
+  if [ -f "$GITIGNORE" ]; then
+    local TMP
+    TMP=$(mktemp)
+    grep -vF ".aco/" "$GITIGNORE" | grep -vF "works-agent/*/output/" > "$TMP" || true
+    mv "$TMP" "$GITIGNORE"
+    echo "  ✅ .gitignore 정리"
+  fi
+
+  # ── works-agent/ 보존 확인 ──
+  if [ -d "${PROJECT_PATH}/works-agent" ]; then
+    echo ""
+    echo -e "${YELLOW}⚠️  works-agent/ 보존됨 (사용자 작업물)${RESET}"
+    echo "  수동 삭제: rm -rf ${PROJECT_PATH}/works-agent"
+  fi
+
+  echo ""
+  echo -e "${GREEN}✅ 정리 완료!${RESET}"
+}
+
+# ══════════════════════════════════════════
+# aco version
+# ══════════════════════════════════════════
+cmd_version() {
+  local VERSION="1.0.0"
+  local INSTALLED_AT=""
+
+  # version.json 우선
+  local VER_JSON="${ACO_HOME}/version.json"
+  if [ -f "$VER_JSON" ]; then
+    VERSION=$(python3 -c "import json; d=json.load(open('${VER_JSON}')); print(d.get('version','1.0.0'))" 2>/dev/null || echo "1.0.0")
+    INSTALLED_AT=$(python3 -c "import json; d=json.load(open('${VER_JSON}')); print(d.get('installed_at',''))" 2>/dev/null || echo "")
+  fi
+
+  if [ -n "$INSTALLED_AT" ]; then
+    local DATE_PART
+    DATE_PART="${INSTALLED_AT%%T*}"
+    echo -e "${BOLD}aco v${VERSION}${RESET} (installed: ${DATE_PART})"
+  else
+    echo -e "${BOLD}aco v${VERSION}${RESET}"
+  fi
+}
+
+# ══════════════════════════════════════════
+# aco install
+# ══════════════════════════════════════════
+cmd_install() {
+  # 소스 디렉토리 탐지
+  local SRC_DIR=""
+
+  validate_source_dir() {
+    [ -f "${1}/scripts/aco" ] && [ -f "${1}/install.sh" ]
+  }
+
+  # 1) 환경변수
+  if [ -n "$ACO_SOURCE_DIR" ] && validate_source_dir "$ACO_SOURCE_DIR"; then
+    SRC_DIR="$ACO_SOURCE_DIR"
+  fi
+
+  # 2) 스크립트 자체 위치에서 역추적
+  if [ -z "$SRC_DIR" ]; then
+    local SELF_DIR
+    SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    # scripts/ → project root
+    local CANDIDATE
+    CANDIDATE="$(cd "${SELF_DIR}/.." 2>/dev/null && pwd)" || CANDIDATE=""
+    if [ -n "$CANDIDATE" ] && validate_source_dir "$CANDIDATE"; then
+      SRC_DIR="$CANDIDATE"
+    fi
+  fi
+
+  [ -z "$SRC_DIR" ] && die "소스 디렉토리를 찾을 수 없습니다. ACO_SOURCE_DIR 환경변수를 설정하세요."
+
+  local VERSION="1.0.0"
+
+  info "AI Codex Orchestrator 설치 중 (v${VERSION}) ← ${SRC_DIR}"
+
+  # 런타임 홈 구성
+  mkdir -p "${ACO_HOME}"/{scripts,templates,shared,runs,specs}
+
+  cp "${SRC_DIR}/scripts/"*.sh "${ACO_HOME}/scripts/"
+  cp "${SRC_DIR}/scripts/aco" "${ACO_HOME}/scripts/" 2>/dev/null || true
+  cp "${SRC_DIR}/scripts/"*.py "${ACO_HOME}/scripts/" 2>/dev/null || true
+  chmod +x "${ACO_HOME}/scripts/"*.sh "${ACO_HOME}/scripts/aco" 2>/dev/null || true
+  echo "  ✅ scripts/ 복사"
+
+  cp "${SRC_DIR}/templates/"* "${ACO_HOME}/templates/" 2>/dev/null || true
+  echo "  ✅ templates/ 복사"
+
+  cp "${SRC_DIR}/shared/"* "${ACO_HOME}/shared/" 2>/dev/null || true
+  echo "  ✅ shared/ 복사"
+
+  cp "${SRC_DIR}/specs/"*.md "${ACO_HOME}/specs/" 2>/dev/null || true
+  echo "  ✅ specs/ 복사"
+
+  # version.json 기록
+  local NOW
+  NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  python3 -c "
+import json
+d = {'version': '${VERSION}', 'installed_at': '${NOW}', 'source_dir': '${SRC_DIR}'}
+json.dump(d, open('${ACO_HOME}/version.json', 'w'), indent=2)
+"
+  echo "  ✅ version.json 기록 (v${VERSION})"
+
+  echo ""
+  echo -e "${GREEN}✅ 설치 완료! (v${VERSION})${RESET}"
+  echo "  zshrc/tmux 설정은 install.sh를 사용하세요: bash ${SRC_DIR}/install.sh"
+}
+
+# ══════════════════════════════════════════
+# aco update [project-path]
+# ══════════════════════════════════════════
+cmd_update() {
+  local PROJECT_PATH="${1:-.}"
+  PROJECT_PATH="$(cd "$PROJECT_PATH" 2>/dev/null && pwd)" || die "경로 없음: $1"
+
+  # aco init 확인
+  local CONFIG="${PROJECT_PATH}/.aco/config.json"
+  [ -f "$CONFIG" ] || die "aco init된 프로젝트 루트에서 실행하세요. 또는: aco update <project-path>"
+
+  # 런타임 버전 읽기
+  local VER_JSON="${ACO_HOME}/version.json"
+  local RUNTIME_VER="1.0.0"
+  if [ -f "$VER_JSON" ]; then
+    RUNTIME_VER=$(python3 -c "import json; d=json.load(open('${VER_JSON}')); print(d.get('version','1.0.0'))" 2>/dev/null || echo "1.0.0")
+  fi
+
+  # 프로젝트 설치 버전 읽기
+  local INSTALLED_VER
+  INSTALLED_VER=$(python3 -c "import json; d=json.load(open('${CONFIG}')); print(d.get('installed_version',''))" 2>/dev/null || echo "")
+
+  # SemVer 비교
+  local CMP
+  CMP=$(python3 -c "
+import re, json
+
+def safe_semver(v):
+    if not v or not isinstance(v, str):
+        return (0, 0, 0)
+    m = re.match(r'^(\d+)\.(\d+)\.(\d+)', v.strip())
+    if not m:
+        return (0, 0, 0)
+    return tuple(int(x) for x in m.groups())
+
+def semver_cmp(a, b):
+    ta, tb = safe_semver(a), safe_semver(b)
+    return 1 if ta > tb else (0 if ta == tb else -1)
+
+print(semver_cmp('${RUNTIME_VER}', '${INSTALLED_VER}'))
+" 2>/dev/null || echo "1")
+
+  if [ "$CMP" = "0" ]; then
+    echo -e "${GREEN}✅ already up to date (v${RUNTIME_VER})${RESET}"
+    return 0
+  fi
+
+  info "업데이트: ${PROJECT_PATH} (${INSTALLED_VER:-none} → ${RUNTIME_VER})"
+
+  # 규칙 파일 갱신
+  local SRC_RULES="${HOME}/.claude/rules/aco"
+  if [ -d "$SRC_RULES" ]; then
+    mkdir -p "${PROJECT_PATH}/.claude/rules/aco"
+    for f in "$SRC_RULES"/*.md; do
+      [ -f "$f" ] || continue
+      cp "$f" "${PROJECT_PATH}/.claude/rules/aco/"
+    done
+    echo "  ✅ .claude/rules/aco/ 갱신"
+  fi
+
+  # 크루 스킬 심링크 갱신
+  if [ -d "${HOME}/.claude/skills" ]; then
+    mkdir -p "${PROJECT_PATH}/.claude/skills"
+    for skill_dir in "${HOME}/.claude/skills/aco-"*/; do
+      [ -d "$skill_dir" ] || continue
+      local skill_name
+      skill_name=$(basename "$skill_dir")
+      local target="${PROJECT_PATH}/.claude/skills/${skill_name}"
+      # 심링크 갱신 (기존 제거 후 재생성)
+      [ -L "$target" ] && rm "$target"
+      ln -s "$skill_dir" "$target"
+    done
+    echo "  ✅ 크루 스킬 심링크 갱신"
+  fi
+
+  # config.json 갱신
+  local NOW
+  NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  python3 -c "
+import json
+p = '${CONFIG}'
+d = json.load(open(p))
+d['installed_version'] = '${RUNTIME_VER}'
+d['updated_at'] = '${NOW}'
+json.dump(d, open(p, 'w'), indent=2, ensure_ascii=False)
+"
+  echo "  ✅ config.json 갱신 (installed_version: ${RUNTIME_VER})"
+
+  echo ""
+  echo -e "${GREEN}✅ 업데이트 완료! (v${RUNTIME_VER})${RESET}"
+}
+
+# ══════════════════════════════════════════
+# aco help
+# ══════════════════════════════════════════
+cmd_help() {
+  echo ""
+  echo -e "${BOLD}aco — AI Codex Orchestrator CLI${RESET}"
+  echo ""
+  echo -e "${BOLD}서브커맨드:${RESET}"
+  echo "  aco version                 현재 설치 버전 표시"
+  echo "  aco install                 소스 → 런타임 설치 (scripts/templates/shared)"
+  echo "  aco update [project-path]   프로젝트 ACO 환경 최신화"
+  echo "  aco init [project-path]     프로젝트에 ACO 환경 설정"
+  echo "  aco run <dir> [--dry-run]   bead-plan.json 기반 세션 시작"
+  echo "  aco status <bead-id>        현재 Phase/크루 상태 조회"
+  echo "  aco logs <bead-id> [--tail N]  메시지 로그 출력"
+  echo "  aco stop <bead-id>          tmux 세션 종료"
+  echo "  aco cleanup [project-path]  프로젝트에서 ACO 환경 제거"
+  echo "  aco help                    이 도움말"
+  echo ""
+  echo -e "${BOLD}활성 세션:${RESET}"
+  local RUNS_DIR="${ACO_HOME}/runs"
+  if [ -d "$RUNS_DIR" ] && [ -n "$(ls -A "$RUNS_DIR" 2>/dev/null)" ]; then
+    for d in "$RUNS_DIR"/*/; do
+      local bid
+      bid=$(basename "$d")
+      local sess="aco-${bid: -6}"
+      local active=""
+      tmux has-session -t "$sess" 2>/dev/null && active=" ${GREEN}[tmux 활성]${RESET}"
+      echo -e "  ${bid}${active}"
+      echo "    tmux -CC attach -t ${sess}"
+    done
+  else
+    echo "  (활성 세션 없음)"
+  fi
+  echo ""
+  echo -e "${BOLD}tmux 팁:${RESET}"
+  echo "  Ctrl-b w     창 목록 보기"
+  echo "  Ctrl-b n/p   다음/이전 창"
+  echo "  Ctrl-b d     분리(detach)"
+  echo ""
+}
+
+# ── 메인 ──
+SUBCMD="${1:-help}"
+shift 2>/dev/null || true
+
+case "$SUBCMD" in
+  version) cmd_version "$@" ;;
+  install) cmd_install "$@" ;;
+  update)  cmd_update "$@" ;;
+  init)    cmd_init "$@" ;;
+  run)     cmd_run "$@" ;;
+  status)  cmd_status "$@" ;;
+  logs)    cmd_logs "$@" ;;
+  stop)    cmd_stop "$@" ;;
+  cleanup) cmd_cleanup "$@" ;;
+  help|-h|--help) cmd_help ;;
+  *) die "알 수 없는 서브커맨드: $SUBCMD  (aco help 참조)" ;;
+esac

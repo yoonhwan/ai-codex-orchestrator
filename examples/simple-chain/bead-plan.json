@@ -1,0 +1,45 @@
+{
+  "title": "Simple API Server",
+  "spec": "Build a simple REST API server with GET /health and POST /echo endpoints using Python Flask.",
+  "tech_stack": ["Python", "Flask"],
+  "phases": [
+    {
+      "phase_index": 0,
+      "phase": "design",
+      "entry_crew": "architect",
+      "routing": {
+        "on_complete": "backend_coder",
+        "on_changes_requested": null,
+        "on_escalate": "team_lead",
+        "on_approve": null,
+        "next_phase_index": 1
+      },
+      "max_rounds": 1
+    },
+    {
+      "phase_index": 1,
+      "phase": "impl",
+      "entry_crew": "backend_coder",
+      "routing": {
+        "on_complete": "doc_writer",
+        "on_changes_requested": null,
+        "on_escalate": "team_lead",
+        "on_approve": null,
+        "next_phase_index": 2
+      },
+      "max_rounds": 1
+    },
+    {
+      "phase_index": 2,
+      "phase": "docs",
+      "entry_crew": "doc_writer",
+      "routing": {
+        "on_complete": null,
+        "on_changes_requested": null,
+        "on_escalate": null,
+        "on_approve": null
+      },
+      "max_rounds": 1
+    }
+  ]
+}

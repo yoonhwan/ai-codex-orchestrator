@@ -1,13 +1,12 @@
 # AI Codex Orchestrator - 설치 프롬프트
 
-> **사용 방법**: 아래 `---` 사이의 텍스트 전체를 복사해서 OpenCode(또는 Claude Code) 채팅창에 붙여넣으세요.
-> zip 파일(`ai-codex-orchestrator.zip`)은 미리 다운로드해두세요.
+> **사용 방법**: 아래 `---` 사이의 텍스트 전체를 복사해서 Claude Code(또는 OpenCode) 채팅창에 붙여넣으세요.
 
 ---
 
 ```
-안녕! 나 지금 "AI Codex Orchestrator" 스킬을 내 환경에 설치하려고 해.
-zip 파일(ai-codex-orchestrator.zip)은 이미 다운로드해뒀어.
+안녕! 나 지금 "AI Codex Orchestrator (ACO)" v1.0을 내 환경에 설치하려고 해.
+GitHub에서 이미 clone 했어.
 
 설치 전에 내 환경에 맞게 설정하려면 몇 가지를 물어봐야 해.
 아래 질문들을 하나씩 순서대로 나한테 물어봐줘 (한 번에 하나씩).
@@ -20,56 +19,57 @@ zip 파일(ai-codex-orchestrator.zip)은 이미 다운로드해뒀어.
 Q1. 운영체제가 뭐야?
     선택지: macOS / Windows(WSL) / Linux(Ubuntu)
 
-Q2. zip 파일이 지금 어디 있어? 전체 경로를 알려줘.
-    예시: ~/Downloads/ai-codex-orchestrator.zip
-          C:\Users\홍길동\Downloads\ai-codex-orchestrator.zip
+Q2. git clone한 ai-codex-orchestrator 폴더가 어디야?
+    예시: ~/Project/ai-codex-orchestrator
 
-Q3. 스킬을 어느 폴더에 설치할까?
-    - 기본값은 ~/.claude/skills/ 야 (Claude Code 기본 스킬 경로)
-    - 다른 곳에 넣고 싶으면 경로를 알려줘
-    - 모르겠으면 그냥 "기본값"이라고 해줘
-
-Q4. 지금 설치된 AI 코딩 도구가 뭐야? (여러 개면 다 말해줘)
+Q3. 지금 설치된 AI 코딩 도구가 뭐야? (여러 개면 다 말해줘)
     선택지: gemini-cli / codex / claude / opencode / cursor / 아직 없음
 
-Q5. 주로 쓸 메인 AI 도구가 뭐야? (결과 통합할 때 기본으로 사용)
+Q4. 주로 쓸 메인 AI 도구가 뭐야? (멀티 에이전트의 기본 도구)
     예시: claude, gemini, codex 중 하나
 
-Q6. 스크립트를 어디서나 바로 실행하고 싶어?
-    (yes면 PATH에 등록해줄게, no면 전체 경로로만 실행)
+Q5. 멀티 에이전트 기능도 쓸 거야? (tmux 기반 자동 파이프라인)
     선택지: yes / no
+    → yes면 tmux, python3, jq가 필요해
 
 ---
 
 [모든 답변을 받은 후 해야 할 작업]
 
-1. zip 파일을 지정한 설치 경로에 압축 해제
-   - 예: unzip ~/Downloads/ai-codex-orchestrator.zip -d ~/.claude/skills/
+1. ai-codex-orchestrator 디렉토리로 이동
+   cd <Q2에서 받은 경로>
 
-2. 스크립트 실행 권한 부여
-   - chmod +x ~/.claude/skills/ai-codex-orchestrator/scripts/*.sh
+2. install.sh 실행
+   bash install.sh
+   → 이 스크립트가 자동으로:
+     - ~/.aco/ 런타임 디렉토리 생성
+     - 스크립트/스펙/크루설정 복사
+     - ~/.zshrc에 PATH/alias 등록
+     - 필수 도구 확인
 
-3. Q6가 yes라면 PATH 등록
-   - macOS/Linux: ~/.zshrc 또는 ~/.bashrc에 아래 줄 추가
-     export PATH="$PATH:~/.claude/skills/ai-codex-orchestrator/scripts"
-   - 적용: source ~/.zshrc (또는 ~/.bashrc)
+3. 환경 적용
+   source ~/.zshrc  (또는 source ~/.bashrc)
 
-4. 설치 확인 실행
-   - ~/.claude/skills/ai-codex-orchestrator/scripts/check-tools.sh
+4. 설치 확인
+   check-tools.sh
 
-5. Q4에서 "아직 없음"이라고 했다면, 메인 도구(Q5 답변) 설치 명령어도 알려줘
+5. Q3에서 "아직 없음"이라고 했다면, 메인 도구(Q4 답변) 설치 명령어 알려줘
    - gemini:   npm install -g @google/gemini-cli
    - codex:    npm install -g @openai/codex
    - claude:   npm install -g @anthropic-ai/claude-code
    - opencode: curl -fsSL https://opencode.ai/install | bash
-   - cursor:   curl https://cursor.com/install -fsS | bash
 
-6. 설치 완료 후 아래 테스트 명령어로 동작 확인해줘
-   - run-agent.sh --help
-   - fan-out.sh --help
+6. Q5가 yes면 멀티 에이전트 필수 도구 확인
+   - tmux:   brew install tmux (또는 apt install tmux)
+   - python3: 기본 설치 확인
+   - jq:     brew install jq (또는 apt install jq)
 
-7. 마지막으로 Q5 메인 도구 기준으로 첫 번째 테스트 실행 예시를 만들어줘.
-   예: run-agent.sh claude -- "Hello, 잘 설치됐어?"
+7. 설치 완료 후 테스트
+   # 기본 도구 테스트
+   run-agent.sh <Q4 답변> -- "Hello, 잘 설치됐어?"
+
+   # 멀티 에이전트 테스트 (Q5가 yes면)
+   aco run examples/simple-chain/ --dry-run
 
 ---
 
@@ -78,4 +78,4 @@ Q6. 스크립트를 어디서나 바로 실행하고 싶어?
 
 ---
 
-> **팁**: 설치 후 `run-agent.sh --help` 명령어로 전체 사용법을 확인할 수 있습니다.
+> **팁**: 설치 후 `aco help`로 전체 멀티 에이전트 CLI 사용법을 확인할 수 있습니다.

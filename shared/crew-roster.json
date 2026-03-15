@@ -1,0 +1,173 @@
+{
+  "orchestrator": {
+    "name": "team_lead",
+    "role": "orchestrator",
+    "model": "sonnet",
+    "model_id": "claude-sonnet-4-6",
+    "skill": "aco-team-lead",
+    "description": "워크플로우 설계, 크루 선발, 플로우 주입. 정상 진행 시 개입 없음. 시작/에스컬레이션만."
+  },
+  "crews": [
+    {
+      "name": "architect",
+      "runtime": "claude",
+      "model": "opus",
+      "model_id": "claude-opus-4-6",
+      "rig": "orchestration",
+      "phase": "design",
+      "skill": "aco-architect"
+    },
+    {
+      "name": "devils_advocate",
+      "runtime": "cli",
+      "model": "codex",
+      "model_id": "codex",
+      "rig": "ephemeral",
+      "phase": "design",
+      "skill": "aco-devils-advocate",
+      "cli_prefer_loop": true
+    },
+    {
+      "name": "frontend_coder",
+      "runtime": "claude",
+      "model": "sonnet",
+      "model_id": "claude-sonnet-4-6",
+      "rig": "frontend",
+      "phase": "impl_fe",
+      "skill": "aco-frontend-coder"
+    },
+    {
+      "name": "backend_coder",
+      "runtime": "claude",
+      "model": "sonnet",
+      "model_id": "claude-sonnet-4-6",
+      "rig": "backend",
+      "phase": "impl_be",
+      "skill": "aco-backend-coder"
+    },
+    {
+      "name": "db_engineer",
+      "runtime": "claude",
+      "model": "sonnet",
+      "model_id": "claude-sonnet-4-6",
+      "rig": "backend",
+      "phase": "impl_be",
+      "skill": "aco-db-engineer"
+    },
+    {
+      "name": "designer",
+      "runtime": "cli",
+      "model": "gemini",
+      "model_id": "gemini-3-flash-preview",
+      "rig": "frontend",
+      "phase": "impl_fe",
+      "skill": "aco-designer",
+      "cli_prefer_loop": true
+    },
+    {
+      "name": "dba",
+      "runtime": "claude",
+      "model": "opus",
+      "model_id": "claude-opus-4-6",
+      "rig": "backend",
+      "phase": "impl_be",
+      "skill": "aco-dba"
+    },
+    {
+      "name": "devops",
+      "runtime": "claude",
+      "model": "sonnet",
+      "model_id": "claude-sonnet-4-6",
+      "rig": "ops",
+      "phase": "deploy",
+      "skill": "aco-devops"
+    },
+    {
+      "name": "doc_writer",
+      "runtime": "claude",
+      "model": "sonnet",
+      "model_id": "claude-sonnet-4-6",
+      "rig": "ops",
+      "phase": "docs",
+      "skill": "aco-doc-writer"
+    },
+    {
+      "name": "marketer",
+      "runtime": "claude",
+      "model": "sonnet",
+      "model_id": "claude-sonnet-4-6",
+      "rig": "ops",
+      "phase": "marketing",
+      "skill": "aco-marketer"
+    },
+    {
+      "name": "frontend_reviewer",
+      "runtime": "claude",
+      "model": "opus",
+      "model_id": "claude-opus-4-6",
+      "rig": "frontend",
+      "phase": "review",
+      "skill": "aco-frontend-reviewer"
+    },
+    {
+      "name": "backend_reviewer",
+      "runtime": "claude",
+      "model": "opus",
+      "model_id": "claude-opus-4-6",
+      "rig": "backend",
+      "phase": "review",
+      "skill": "aco-backend-reviewer"
+    },
+    {
+      "name": "db_reviewer",
+      "runtime": "claude",
+      "model": "opus",
+      "model_id": "claude-opus-4-6",
+      "rig": "backend",
+      "phase": "review",
+      "skill": "aco-db-reviewer"
+    },
+    {
+      "name": "unit_tester",
+      "runtime": "claude",
+      "model": "haiku",
+      "model_id": "claude-haiku-4-5-20251001",
+      "rig": "qa",
+      "phase": "qa",
+      "skill": "aco-unit-tester"
+    },
+    {
+      "name": "e2e_tester",
+      "runtime": "claude",
+      "model": "sonnet",
+      "model_id": "claude-sonnet-4-6",
+      "rig": "qa",
+      "phase": "qa",
+      "skill": "aco-e2e-tester"
+    },
+    {
+      "name": "self_improver",
+      "runtime": "claude",
+      "model": "opus",
+      "model_id": "claude-opus-4-6",
+      "rig": "ops",
+      "phase": "meta",
+      "skill": "aco-self-improver"
+    },
+    {
+      "name": "librarian",
+      "runtime": "claude",
+      "model": "sonnet",
+      "model_id": "claude-sonnet-4-6",
+      "rig": "ephemeral",
+      "phase": "subagent",
+      "skill": "aco-librarian"
+    }
+  ],
+  "runtime_note": {
+    "claude": "tmux 상시 대기 루프. SendMessage로 깨어남.",
+    "cli": "실행 시점 비대화형 호출. cli_prefer_loop=true면 가능 시 상시 대기로 전환 시도.",
+    "cli_codex": "codex exec --skip-git-repo-check -c model='codex' ...",
+    "cli_gemini": "mcp__zen__chat 또는 gemini CLI"
+  }
+}
